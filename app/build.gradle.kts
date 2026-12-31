@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -28,7 +29,8 @@ android {
         create("release") {
             if (keystorePropsFile.exists()) {
                 val sf = keystoreProps.getProperty("storeFile")
-                storeFile = if (java.io.File(sf).isAbsolute) java.io.File(sf) else rootProject.file(sf)
+                val sfFile = File(sf)
+                storeFile = if (sfFile.isAbsolute) sfFile else rootProject.file(sf)
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
