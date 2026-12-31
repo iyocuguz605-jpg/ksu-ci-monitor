@@ -29,7 +29,7 @@ object KsuChecker {
 
     private const val BASE = "https://api.github.com/repos/tiann/KernelSU"
 
-    fun check(): Result {
+    fun check(branch: String = "main"): Result {
         // 1. 最新 release，拿 tag 和正式版 versionCode
         val relJson = JSONObject(get("$BASE/releases/latest"))
         val tag = relJson.getString("tag_name")
@@ -46,8 +46,8 @@ object KsuChecker {
             }
         }
 
-        // 2. 最新 commit
-        val commits = JSONArray(get("$BASE/commits?per_page=1"))
+        // 2. 最新 commit（按所选分支）
+        val commits = JSONArray(get("$BASE/commits?sha=$branch&per_page=1"))
         val c = commits.getJSONObject(0)
         val sha = c.getString("sha")
         val shortSha = sha.take(8)

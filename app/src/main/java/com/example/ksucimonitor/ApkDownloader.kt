@@ -16,9 +16,27 @@ object ApkDownloader {
     private const val TAG = "KsuCIMonitor"
     private const val BASE = "https://api.github.com/repos/tiann/KernelSU"
 
-    // nightly.link 匿名下载 GitHub Actions 产物，无需 token
-    private const val DOWNLOAD_URL =
-        "https://nightly.link/tiann/KernelSU/workflows/build-manager/main/manager.zip"
+    /** 可切换的分支 */
+    val BRANCHES = listOf("main", "dev")
+
+    /** 可下载的产物（name 与 CI artifact 名称一致） */
+    data class Artifact(val id: String, val label: String, val isApk: Boolean)
+
+    val ARTIFACTS = listOf(
+        Artifact("manager", "manager APK", true),
+        Artifact("aarch64-android12-5.10-lkm", "LKM · aarch64 android12-5.10", false),
+        Artifact("aarch64-android13-5.10-lkm", "LKM · aarch64 android13-5.10", false),
+        Artifact("aarch64-android13-5.15-lkm", "LKM · aarch64 android13-5.15", false),
+        Artifact("aarch64-android14-5.15-lkm", "LKM · aarch64 android14-5.15", false),
+        Artifact("aarch64-android14-6.1-lkm", "LKM · aarch64 android14-6.1", false),
+        Artifact("aarch64-android15-6.6-lkm", "LKM · aarch64 android15-6.6", false),
+        Artifact("aarch64-android16-6.12-lkm", "LKM · aarch64 android16-6.12", false),
+        Artifact("aarch64-android17-6.18-kg5-lkm", "LKM · aarch64 android17-6.18-kg5", false),
+        Artifact("aarch64-android17-6.18-kg6-lkm", "LKM · aarch64 android17-6.18-kg6", false)
+    )
+
+    fun artifactById(id: String): Artifact =
+        ARTIFACTS.firstOrNull { it.id == id } ?: ARTIFACTS[0]
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -38,12 +56,9 @@ object ApkDownloader {
         val verified: Boolean? = null
     )
 
-    /**
-     * 查询 main 分支最新一次成功的 "Build Manager" 构建对应的 commit sha。
-     * 匿名 API，无需 token。
-     */
-    fun getLatestBuiltSha(): String? {
-        val url = "$BASE/actions/runs?branch=main&status=success&per_page=50"
+    /** 查询指定分支最新一次成功的 "Build Manager" 构建对应的 commit sha。匿名 API。 */
+    fun getLatestBuiltSha(branch: String): String? {
+        val url = "$BASE/actions/runs?branch=$branch&status=success&per_page=50"
         val obj = JSONObject(get(url))
         val runs = obj.getJSONArray("workflow_runs")
         for (i in 0 until runs.length()) {
@@ -55,9 +70,18 @@ object ApkDownloader {
         return null
     }
 
-    fun downloadLatest(onProgress: (String) -> Unit, onPercent: (Int) -> Unit = {}): Apk {
-        onProgress("下载中（约 15MB）…")
-        val zipBytes = downloadZip(onPercent)
+    /** nightly.link 匿名下载 GitHub Actions 产物，无需 token */
+    fun downloadUrl(branch: String, artifact: String): String =
+        "https://nightly.link/tiann/KernelSU/workflows/build-manager/$branch/$artifact.zip"
+
+    fun downloadLatest(
+        branch: String,
+        artifact: String,
+        onProgress: (String) -> Unit,
+        onPercent: (Int) -> Unit = {}
+    ): Apk {
+        onProgress("下载中…")
+        val zipBytes = downloadZip(downloadUrl(branch, artifact), onPercent)
 
         val sha = sha256Hex(zipBytes)
         Log.i(TAG, "downloaded sha256=$sha")
@@ -65,11 +89,13 @@ object ApkDownloader {
         onProgress("校验 SHA256…")
         var verified: Boolean? = null
         try {
-            val expected = expectedManagerDigests()
+            val expected = expectedDigests(branch, artifact)
             if (expected.isNotEmpty()) {
                 verified = expected.contains(sha)
                 if (verified == false) {
-                    throw RuntimeException("SHA256 校验失败\n下载: ${sha.take(16)}…\n官方: ${expected.first().take(16)}…")
+                    throw RuntimeException(
+                        "SHA256 校验失败\n下载: ${sha.take(16)}…\n官方: ${expected.first().take(16)}…"
+                    )
                 }
                 Log.i(TAG, "SHA256 verified OK")
             } else {
@@ -81,17 +107,17 @@ object ApkDownloader {
         }
 
         onProgress("解压中…")
-        val (apkBytes, fileName) = extractApk(zipBytes)
-        return Apk(apkBytes, fileName, sha, verified)
+        val (bytes, fileName) = extract(zipBytes, artifactById(artifact).isApk)
+        return Apk(bytes, fileName, sha, verified)
     }
 
     /**
-     * 收集最近几个成功 Build Manager 构建中 manager 产物的 digest（sha256）。
+     * 收集最近几个成功 Build Manager 构建中指定产物的 digest（sha256）。
      * 兼容 nightly.link 返回「最新成功构建」而监测到的是新 commit 的情况。
      */
-    private fun expectedManagerDigests(): Set<String> {
+    private fun expectedDigests(branch: String, artifact: String): Set<String> {
         val digests = HashSet<String>()
-        val runsUrl = "$BASE/actions/runs?branch=main&status=success&per_page=20"
+        val runsUrl = "$BASE/actions/runs?branch=$branch&status=success&per_page=20"
         val runs = JSONObject(get(runsUrl)).getJSONArray("workflow_runs")
         var checked = 0
         for (i in 0 until runs.length()) {
@@ -105,7 +131,12 @@ object ApkDownloader {
             for (j in 0 until arts.length()) {
                 val a = arts.getJSONObject(j)
                 val name = a.getString("name")
-                if (name == "manager" || name == "manager-gradle") {
+                val match = if (artifact == "manager") {
+                    name == "manager" || name == "manager-gradle"
+                } else {
+                    name == artifact
+                }
+                if (match) {
                     val d = a.optString("digest")
                     if (d.startsWith("sha256:")) {
                         digests.add(d.removePrefix("sha256:").lowercase())
@@ -122,9 +153,9 @@ object ApkDownloader {
         return md.digest(data).joinToString("") { "%02x".format(it) }
     }
 
-    private fun downloadZip(onPercent: (Int) -> Unit): ByteArray {
+    private fun downloadZip(url: String, onPercent: (Int) -> Unit): ByteArray {
         val request = Request.Builder()
-            .url(DOWNLOAD_URL)
+            .url(url)
             .header("User-Agent", "KsuCIMonitor")
             .build()
         client.newCall(request).execute().use { resp ->
@@ -155,7 +186,8 @@ object ApkDownloader {
         }
     }
 
-    private fun extractApk(zipBytes: ByteArray): Pair<ByteArray, String> {
+    /** 解压产物：APK 取 *.apk，LKM 取 *.ko（或任一文件） */
+    private fun extract(zipBytes: ByteArray, isApk: Boolean): Pair<ByteArray, String> {
         val tmp = File.createTempFile("ksu_artifact", ".zip")
         try {
             FileOutputStream(tmp).use { it.write(zipBytes) }
@@ -163,16 +195,20 @@ object ApkDownloader {
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val e = entries.nextElement()
-                    if (!e.isDirectory && e.name.endsWith(".apk")) {
-                        val fileName = File(e.name).name
-                        return Pair(zip.getInputStream(e).use { it.readBytes() }, fileName)
+                    if (e.isDirectory) continue
+                    val name = File(e.name).name
+                    if (isApk && name.endsWith(".apk")) {
+                        return Pair(zip.getInputStream(e).use { it.readBytes() }, name)
+                    }
+                    if (!isApk && name.endsWith(".ko")) {
+                        return Pair(zip.getInputStream(e).use { it.readBytes() }, name)
                     }
                 }
             }
         } finally {
             tmp.delete()
         }
-        throw RuntimeException("产物中未找到 APK")
+        throw RuntimeException(if (isApk) "产物中未找到 APK" else "产物中未找到 .ko 文件")
     }
 
     private fun get(url: String): String {

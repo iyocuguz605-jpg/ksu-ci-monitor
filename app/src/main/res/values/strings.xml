@@ -11,6 +11,8 @@
     <string name="label_message">提交说明</string>
     <string name="label_changes">查看更新内容</string>
     <string name="label_last_check">上次检查：—</string>
+    <string name="label_branch">分支</string>
+    <string name="label_artifact">下载内容</string>
     <string name="btn_check">立即检查</string>
     <string name="btn_download">下载 APK</string>
     <string name="btn_open">打开 GitHub</string>

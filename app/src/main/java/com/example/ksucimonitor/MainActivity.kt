@@ -10,8 +10,11 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ProgressBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -39,12 +42,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCheck: Button
     private lateinit var btnDownload: Button
     private lateinit var progress: ProgressBar
+    private lateinit var spBranch: Spinner
+    private lateinit var spArtifact: Spinner
 
     private val prefs by lazy { getSharedPreferences("ksu_ci", MODE_PRIVATE) }
     private var lastCommitUrl: String? = null
     private var currentResult: KsuChecker.Result? = null
     private var currentCommits: List<KsuChecker.Commit> = emptyList()
     private var currentChangesLabel: String = "自最近 tag 以来的提交"
+    private var currentBranch: String = "main"
+    private var currentArtifact: String = "manager"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,9 +68,12 @@ class MainActivity : AppCompatActivity() {
         btnCheck = findViewById(R.id.btn_check)
         btnDownload = findViewById(R.id.btn_download)
         progress = findViewById(R.id.progress)
+        spBranch = findViewById(R.id.sp_branch)
+        spArtifact = findViewById(R.id.sp_artifact)
         val btnOpen = findViewById<Button>(R.id.btn_open)
 
         requestNotificationPermission()
+        setupSelectors()
         loadCache()
         scheduleWorker()
         doCheck(fromUser = false)
@@ -110,13 +120,65 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun setupSelectors() {
+        currentBranch = prefs.getString("branch", "main") ?: "main"
+        if (currentBranch !in ApkDownloader.BRANCHES) currentBranch = "main"
+        currentArtifact = prefs.getString("artifact", "manager") ?: "manager"
+
+        spBranch.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            ApkDownloader.BRANCHES
+        )
+        spBranch.setSelection(ApkDownloader.BRANCHES.indexOf(currentBranch))
+        spBranch.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val b = ApkDownloader.BRANCHES[pos]
+                if (b != currentBranch) {
+                    currentBranch = b
+                    prefs.edit().putString("branch", b).apply()
+                    doCheck(fromUser = true)
+                }
+            }
+
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        val labels = ApkDownloader.ARTIFACTS.map { it.label }
+        spArtifact.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            labels
+        )
+        val idx = ApkDownloader.ARTIFACTS.indexOfFirst { it.id == currentArtifact }
+            .let { if (it < 0) 0 else it }
+        currentArtifact = ApkDownloader.ARTIFACTS[idx].id
+        spArtifact.setSelection(idx)
+        spArtifact.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                currentArtifact = ApkDownloader.ARTIFACTS[pos].id
+                prefs.edit().putString("artifact", currentArtifact).apply()
+                updateDownloadButton()
+            }
+
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        updateDownloadButton()
+    }
+
+    private fun updateDownloadButton() {
+        val a = ApkDownloader.artifactById(currentArtifact)
+        btnDownload.text = if (a.isApk) "下载 APK" else "下载 LKM"
+    }
+
     private fun doCheck(fromUser: Boolean) {
         btnCheck.isEnabled = false
         tvStatus.text = getString(R.string.checking)
+        val branch = currentBranch
         Thread {
             try {
-                val result = KsuChecker.check()
-                val lastSha = prefs.getString("last_sha", null)
+                val result = KsuChecker.check(branch)
+                val lastSha = prefs.getString("last_sha_$branch", null)
                 // 新版本：取上次看到 → 当前 之间的提交；否则展示自最近 tag 以来的提交
                 var changes: List<KsuChecker.Commit> = result.commits
                 var changesLabel = "自 ${tagOf(result)} 以来的提交"
@@ -134,7 +196,7 @@ class MainActivity : AppCompatActivity() {
                     currentChangesLabel = changesLabel
                     display(result)
                     prefs.edit()
-                        .putString("last_sha", result.sha)
+                        .putString("last_sha_$branch", result.sha)
                         .putLong("last_check", System.currentTimeMillis())
                         .apply()
                     tvLastCheck.text = "上次检查：${formatTime(System.currentTimeMillis())}"
@@ -170,7 +232,7 @@ class MainActivity : AppCompatActivity() {
         tvStatus.text = "检查构建状态…"
         Thread {
             try {
-                val latestBuiltSha = ApkDownloader.getLatestBuiltSha()
+                val latestBuiltSha = ApkDownloader.getLatestBuiltSha(currentBranch)
                 runOnUiThread {
                     val cur = currentResult
                     if (cur != null && latestBuiltSha != null && latestBuiltSha != cur.sha) {
@@ -207,9 +269,14 @@ class MainActivity : AppCompatActivity() {
         btnDownload.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
+        val branch = currentBranch
+        val artifactId = currentArtifact
+        val artifact = ApkDownloader.artifactById(artifactId)
         Thread {
             try {
                 val apk = ApkDownloader.downloadLatest(
+                    branch = branch,
+                    artifact = artifactId,
                     onProgress = { msg ->
                         runOnUiThread { tvStatus.text = msg }
                     },
@@ -220,17 +287,21 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 )
-                val uri = saveToDownloads(apk.bytes, apk.fileName)
+                val uri = saveToDownloads(apk.bytes, apk.fileName, artifact.isApk)
                 runOnUiThread {
                     progress.progress = 100
                     tvStatus.text = "监测中（每 30 分钟）"
                     btnDownload.isEnabled = true
-                    val msg = when (apk.verified) {
-                        true -> "已保存（SHA256 校验通过）"
-                        else -> "已保存（未能校验 SHA256）"
+                    val verify = when (apk.verified) {
+                        true -> "SHA256 校验通过"
+                        else -> "未能校验 SHA256"
                     }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    promptInstall(uri)
+                    if (artifact.isApk) {
+                        Toast.makeText(this, "已保存到 Download/KernelSU（$verify）", Toast.LENGTH_LONG).show()
+                        promptInstall(uri)
+                    } else {
+                        Toast.makeText(this, "已保存 ${apk.fileName}（$verify）", Toast.LENGTH_LONG).show()
+                    }
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "download failed", e)
@@ -244,11 +315,12 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun saveToDownloads(bytes: ByteArray, fileName: String): Uri {
+    private fun saveToDownloads(bytes: ByteArray, fileName: String, isApk: Boolean): Uri {
         val resolver = contentResolver
+        val mime = if (isApk) "application/vnd.android.package-archive" else "application/octet-stream"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.Downloads.MIME_TYPE, mime)
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/KernelSU")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }

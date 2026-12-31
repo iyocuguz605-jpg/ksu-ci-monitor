@@ -8,11 +8,13 @@ class CheckWorker(context: Context, params: WorkerParameters) : Worker(context, 
 
     override fun doWork(): Result {
         val prefs = applicationContext.getSharedPreferences("ksu_ci", Context.MODE_PRIVATE)
+        val branch = prefs.getString("branch", "main") ?: "main"
         return try {
-            val r = KsuChecker.check()
-            val lastSha = prefs.getString("last_sha", null)
+            val r = KsuChecker.check(branch)
+            val key = "last_sha_$branch"
+            val lastSha = prefs.getString(key, null)
             prefs.edit()
-                .putString("last_sha", r.sha)
+                .putString(key, r.sha)
                 .putLong("last_check", System.currentTimeMillis())
                 .apply()
             if (lastSha != null && lastSha != r.sha) {
