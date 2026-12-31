@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMessage: TextView
     private lateinit var tvLastCheck: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvChanges: TextView
     private lateinit var btnCheck: Button
     private lateinit var btnDownload: Button
     private lateinit var progress: ProgressBar
@@ -42,6 +43,8 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("ksu_ci", MODE_PRIVATE) }
     private var lastCommitUrl: String? = null
     private var currentResult: KsuChecker.Result? = null
+    private var currentCommits: List<KsuChecker.Commit> = emptyList()
+    private var currentChangesLabel: String = "自最近 tag 以来的提交"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         tvMessage = findViewById(R.id.tv_message)
         tvLastCheck = findViewById(R.id.tv_last_check)
         tvStatus = findViewById(R.id.tv_status)
+        tvChanges = findViewById(R.id.tv_changes)
         btnCheck = findViewById(R.id.btn_check)
         btnDownload = findViewById(R.id.btn_download)
         progress = findViewById(R.id.progress)
@@ -66,6 +70,7 @@ class MainActivity : AppCompatActivity() {
 
         btnCheck.setOnClickListener { doCheck(fromUser = true) }
         btnDownload.setOnClickListener { onDownloadClick() }
+        tvChanges.setOnClickListener { showChangesDialog() }
         btnOpen.setOnClickListener {
             lastCommitUrl?.let { url ->
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -111,10 +116,23 @@ class MainActivity : AppCompatActivity() {
         Thread {
             try {
                 val result = KsuChecker.check()
+                val lastSha = prefs.getString("last_sha", null)
+                // 新版本：取上次看到 → 当前 之间的提交；否则展示自最近 tag 以来的提交
+                var changes: List<KsuChecker.Commit> = result.commits
+                var changesLabel = "自 ${tagOf(result)} 以来的提交"
+                if (lastSha != null && lastSha != result.sha) {
+                    changes = try {
+                        KsuChecker.commitsBetween(lastSha, result.sha)
+                    } catch (e: Exception) {
+                        result.commits
+                    }
+                    changesLabel = "自 ${lastSha.take(8)} 起的更新"
+                }
                 runOnUiThread {
                     currentResult = result
+                    currentCommits = changes
+                    currentChangesLabel = changesLabel
                     display(result)
-                    val lastSha = prefs.getString("last_sha", null)
                     prefs.edit()
                         .putString("last_sha", result.sha)
                         .putLong("last_check", System.currentTimeMillis())
@@ -207,7 +225,11 @@ class MainActivity : AppCompatActivity() {
                     progress.progress = 100
                     tvStatus.text = "监测中（每 30 分钟）"
                     btnDownload.isEnabled = true
-                    Toast.makeText(this, "已保存到 Download/KernelSU", Toast.LENGTH_LONG).show()
+                    val msg = when (apk.verified) {
+                        true -> "已保存（SHA256 校验通过）"
+                        else -> "已保存（未能校验 SHA256）"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     promptInstall(uri)
                 }
             } catch (e: Exception) {
@@ -256,6 +278,28 @@ class MainActivity : AppCompatActivity() {
         tvSha.text = r.shortSha
         tvDate.text = formatIso(r.date)
         tvMessage.text = r.message
+        tvChanges.text = "查看更新内容（${currentCommits.size} 个提交）"
+    }
+
+    private fun tagOf(r: KsuChecker.Result): String = r.version.substringBefore('-')
+
+    private fun showChangesDialog() {
+        val commits = currentCommits
+        if (commits.isEmpty()) {
+            Toast.makeText(this, "暂无提交信息", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sb = StringBuilder()
+        commits.forEachIndexed { i, c ->
+            sb.append("${i + 1}. ${c.title}\n    ${c.shortSha}")
+            if (c.author.isNotEmpty()) sb.append(" · ${c.author}")
+            sb.append("\n\n")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(currentChangesLabel)
+            .setMessage(sb.toString().trim())
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     private fun formatTime(millis: Long): String {

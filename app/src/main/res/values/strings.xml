@@ -9,6 +9,7 @@
     <string name="label_sha">最新提交</string>
     <string name="label_date">提交时间</string>
     <string name="label_message">提交说明</string>
+    <string name="label_changes">查看更新内容</string>
     <string name="label_last_check">上次检查：—</string>
     <string name="btn_check">立即检查</string>
     <string name="btn_download">下载 APK</string>
