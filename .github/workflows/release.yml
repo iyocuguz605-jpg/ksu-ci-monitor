@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Java
         uses: actions/setup-java@v5
@@ -57,10 +59,45 @@ jobs:
           sha256sum *.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate release notes
+        run: |
+          SHA=$(awk '{print $1}' dist/SHA256SUMS.txt)
+          SIZE=$(stat -c%s dist/*.apk)
+          CURRENT="$GITHUB_REF_NAME"
+          PREV=$(git tag --sort=-creatordate | grep -E '^v' | grep -vx "$CURRENT" | head -1)
+          {
+            echo "## 更新内容"
+            echo
+            if [ -n "$PREV" ]; then
+              echo "自 \`$PREV\` 以来的变更："
+              echo
+              git log --pretty=format:'- %s (%h)' "$PREV..$CURRENT"
+            else
+              echo "首次发布："
+              echo
+              git log --pretty=format:'- %s (%h)' -20
+            fi
+            echo
+            echo
+            echo "## 校验"
+            echo
+            echo '```'
+            echo "SHA-256: $SHA"
+            echo "大小: $SIZE 字节"
+            echo '```'
+            echo
+            echo '也可下载 `SHA256SUMS.txt` 自行校验：'
+            echo
+            echo '```bash'
+            echo 'sha256sum -c SHA256SUMS.txt'
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.apk
             dist/SHA256SUMS.txt
-          generate_release_notes: true
+          body_path: release-notes.md
