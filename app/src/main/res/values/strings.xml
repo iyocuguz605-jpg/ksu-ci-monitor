@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KernelSU CI 监控</string>
+    <string name="subtitle">实时监测 KernelSU 官方 CI 最新构建</string>
+    <string name="status_init">初始化中…</string>
+    <string name="checking">检查中…</string>
+    <string name="label_version">版本号</string>
+    <string name="label_version_code">versionCode</string>
+    <string name="label_sha">最新提交</string>
+    <string name="label_date">提交时间</string>
+    <string name="label_message">提交说明</string>
+    <string name="label_last_check">上次检查：—</string>
+    <string name="btn_check">立即检查</string>
+    <string name="btn_download">下载 APK</string>
+    <string name="btn_open">打开 GitHub</string>
+</resources>

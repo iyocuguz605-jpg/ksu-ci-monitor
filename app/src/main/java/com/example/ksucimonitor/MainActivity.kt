@@ -1,0 +1,277 @@
+package com.example.ksucimonitor
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.view.View
+import android.widget.Button
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var tvVersion: TextView
+    private lateinit var tvVersionCode: TextView
+    private lateinit var tvSha: TextView
+    private lateinit var tvDate: TextView
+    private lateinit var tvMessage: TextView
+    private lateinit var tvLastCheck: TextView
+    private lateinit var tvStatus: TextView
+    private lateinit var btnCheck: Button
+    private lateinit var btnDownload: Button
+    private lateinit var progress: ProgressBar
+
+    private val prefs by lazy { getSharedPreferences("ksu_ci", MODE_PRIVATE) }
+    private var lastCommitUrl: String? = null
+    private var currentResult: KsuChecker.Result? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        tvVersion = findViewById(R.id.tv_version)
+        tvVersionCode = findViewById(R.id.tv_version_code)
+        tvSha = findViewById(R.id.tv_sha)
+        tvDate = findViewById(R.id.tv_date)
+        tvMessage = findViewById(R.id.tv_message)
+        tvLastCheck = findViewById(R.id.tv_last_check)
+        tvStatus = findViewById(R.id.tv_status)
+        btnCheck = findViewById(R.id.btn_check)
+        btnDownload = findViewById(R.id.btn_download)
+        progress = findViewById(R.id.progress)
+        val btnOpen = findViewById<Button>(R.id.btn_open)
+
+        requestNotificationPermission()
+        loadCache()
+        scheduleWorker()
+        doCheck(fromUser = false)
+
+        btnCheck.setOnClickListener { doCheck(fromUser = true) }
+        btnDownload.setOnClickListener { onDownloadClick() }
+        btnOpen.setOnClickListener {
+            lastCommitUrl?.let { url ->
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } ?: Toast.makeText(this, "暂无链接", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    100
+                )
+            }
+        }
+    }
+
+    private fun loadCache() {
+        val last = prefs.getLong("last_check", 0L)
+        if (last > 0) {
+            tvLastCheck.text = "上次检查：${formatTime(last)}"
+        }
+    }
+
+    private fun scheduleWorker() {
+        val request = PeriodicWorkRequestBuilder<CheckWorker>(30, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "ksu_check",
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    private fun doCheck(fromUser: Boolean) {
+        btnCheck.isEnabled = false
+        tvStatus.text = getString(R.string.checking)
+        Thread {
+            try {
+                val result = KsuChecker.check()
+                runOnUiThread {
+                    currentResult = result
+                    display(result)
+                    val lastSha = prefs.getString("last_sha", null)
+                    prefs.edit()
+                        .putString("last_sha", result.sha)
+                        .putLong("last_check", System.currentTimeMillis())
+                        .apply()
+                    tvLastCheck.text = "上次检查：${formatTime(System.currentTimeMillis())}"
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    btnCheck.isEnabled = true
+                    if (fromUser) {
+                        when {
+                            lastSha == null -> Toast.makeText(this, "已开始监测", Toast.LENGTH_SHORT).show()
+                            lastSha != result.sha -> Toast.makeText(this, "检测到新版本！", Toast.LENGTH_SHORT).show()
+                            else -> Toast.makeText(this, "已是最新版本", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("KsuCIMonitor", "check failed", e)
+                runOnUiThread {
+                    tvStatus.text = "检查失败：${e.message}"
+                    btnCheck.isEnabled = true
+                    if (fromUser) {
+                        Toast.makeText(this, "检查失败：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun onDownloadClick() {
+        if (currentResult == null) {
+            Toast.makeText(this, "请先完成版本检查", Toast.LENGTH_SHORT).show()
+            return
+        }
+        btnDownload.isEnabled = false
+        tvStatus.text = "检查构建状态…"
+        Thread {
+            try {
+                val latestBuiltSha = ApkDownloader.getLatestBuiltSha()
+                runOnUiThread {
+                    val cur = currentResult
+                    if (cur != null && latestBuiltSha != null && latestBuiltSha != cur.sha) {
+                        // 最新提交的构建还没完成，提示用户
+                        btnDownload.isEnabled = true
+                        tvStatus.text = "监测中（每 30 分钟）"
+                        promptStaleDownload(cur.sha.take(8), latestBuiltSha.take(8))
+                    } else {
+                        // 一致（或查不到），直接下载
+                        doDownload()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    // 状态检查失败时容错，直接下载
+                    btnDownload.isEnabled = true
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    doDownload()
+                }
+            }
+        }.start()
+    }
+
+    private fun promptStaleDownload(latestSha: String, builtSha: String) {
+        AlertDialog.Builder(this)
+            .setTitle("最新提交还在构建中")
+            .setMessage("最新提交 $latestSha 的 APK 尚未构建完成。\n\n当前可下载的最新成功构建是 $builtSha（比最新少若干提交）。")
+            .setPositiveButton("下载 $builtSha") { _, _ -> doDownload() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doDownload() {
+        btnDownload.isEnabled = false
+        progress.visibility = View.VISIBLE
+        progress.progress = 0
+        Thread {
+            try {
+                val apk = ApkDownloader.downloadLatest(
+                    onProgress = { msg ->
+                        runOnUiThread { tvStatus.text = msg }
+                    },
+                    onPercent = { pct ->
+                        runOnUiThread {
+                            progress.progress = pct
+                            tvStatus.text = "下载中 $pct%"
+                        }
+                    }
+                )
+                val uri = saveToDownloads(apk.bytes, apk.fileName)
+                runOnUiThread {
+                    progress.progress = 100
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    btnDownload.isEnabled = true
+                    Toast.makeText(this, "已保存到 Download/KernelSU", Toast.LENGTH_LONG).show()
+                    promptInstall(uri)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("KsuCIMonitor", "download failed", e)
+                runOnUiThread {
+                    progress.visibility = View.GONE
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    btnDownload.isEnabled = true
+                    Toast.makeText(this, "下载失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun saveToDownloads(bytes: ByteArray, fileName: String): Uri {
+        val resolver = contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/KernelSU")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw RuntimeException("无法创建下载文件")
+        resolver.openOutputStream(uri).use { it!!.write(bytes) }
+        val clear = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+        resolver.update(uri, clear, null, null)
+        return uri
+    }
+
+    private fun promptInstall(uri: Uri) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(uri, "application/vnd.android.package-archive")
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "请在 Download/KernelSU 目录手动安装", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun display(r: KsuChecker.Result) {
+        lastCommitUrl = r.commitUrl
+        tvVersion.text = r.version
+        tvVersionCode.text = r.versionCode?.toString() ?: "—"
+        tvSha.text = r.shortSha
+        tvDate.text = formatIso(r.date)
+        tvMessage.text = r.message
+    }
+
+    private fun formatTime(millis: Long): String {
+        val f = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+        return f.format(Date(millis))
+    }
+
+    private fun formatIso(iso: String): String {
+        return try {
+            val inF = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            inF.timeZone = TimeZone.getTimeZone("UTC")
+            val d = inF.parse(iso)
+            val outF = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            outF.format(d!!)
+        } catch (e: Exception) {
+            iso
+        }
+    }
+}
