@@ -140,26 +140,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 刷新主页顶部的 VPN 提示（开/关不同文案与配色）。 */
+    /**
+     * 实测 GitHub API 是否可达（2.5s 短超时）。
+     * 不开 VPN 有时也能连上，所以不能只看 VPN 开关。
+     */
+    private fun probeGitHub(cb: (Boolean) -> Unit) {
+        Thread {
+            var ok = false
+            try {
+                val c = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                    .readTimeout(2500, TimeUnit.MILLISECONDS)
+                    .build()
+                val req = okhttp3.Request.Builder()
+                    .url("https://api.github.com/rate_limit")
+                    .header("User-Agent", "KsuCIMonitor")
+                    .build()
+                c.newCall(req).execute().use { resp -> ok = resp.isSuccessful || resp.code == 403 }
+            } catch (_: Exception) {
+                ok = false
+            }
+            runOnUiThread { cb(ok) }
+        }.start()
+    }
+
+    /** 刷新主页顶部提示：VPN 状态 + GitHub 实测连通性，三态显示。 */
     private fun updateVpnNotice() {
-        val on = isVpnActive()
-        val ctx = this
+        val vpnOn = isVpnActive()
+        // 先按 VPN 状态给一个即时文案，再异步用实测结果校正
+        applyNoticeState(vpnOn, reachable = null)
+        probeGitHub { ok -> applyNoticeState(vpnOn, reachable = ok) }
+    }
+
+    /**
+     * @param reachable null=探测中；true=能连上 GitHub；false=连不上
+     */
+    private fun applyNoticeState(vpnOn: Boolean, reachable: Boolean?) {
         val primaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorPrimaryContainer)
         val tertiaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorTertiaryContainer)
         val onPrimaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
         val onTertiaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorOnTertiaryContainer)
-        if (on) {
-            cardVpnHint.setCardBackgroundColor(tertiaryContainer)
-            tvVpnNoticeTitle.setTextColor(onTertiaryContainer)
-            tvVpnNotice.setTextColor(onTertiaryContainer)
-            tvVpnNoticeTitle.text = ctx.getString(R.string.vpn_notice_on_title)
-            tvVpnNotice.text = ctx.getString(R.string.vpn_notice_on_body)
-        } else {
-            cardVpnHint.setCardBackgroundColor(primaryContainer)
-            tvVpnNoticeTitle.setTextColor(onPrimaryContainer)
-            tvVpnNotice.setTextColor(onPrimaryContainer)
-            tvVpnNoticeTitle.text = ctx.getString(R.string.vpn_notice_title)
-            tvVpnNotice.text = ctx.getString(R.string.vpn_notice_body)
+
+        when {
+            vpnOn -> {
+                cardVpnHint.setCardBackgroundColor(tertiaryContainer)
+                tvVpnNoticeTitle.setTextColor(onTertiaryContainer)
+                tvVpnNotice.setTextColor(onTertiaryContainer)
+                tvVpnNoticeTitle.text = getString(R.string.vpn_notice_on_title)
+                tvVpnNotice.text = when (reachable) {
+                    false -> getString(R.string.vpn_notice_on_but_unreachable)
+                    else -> getString(R.string.vpn_notice_on_body)
+                }
+            }
+            reachable == true -> {
+                // 没开 VPN 但确实连上了 → 如实说明「当前可直连，但不稳定」
+                cardVpnHint.setCardBackgroundColor(tertiaryContainer)
+                tvVpnNoticeTitle.setTextColor(onTertiaryContainer)
+                tvVpnNotice.setTextColor(onTertiaryContainer)
+                tvVpnNoticeTitle.text = getString(R.string.vpn_notice_direct_title)
+                tvVpnNotice.text = getString(R.string.vpn_notice_direct_body)
+            }
+            reachable == false -> {
+                cardVpnHint.setCardBackgroundColor(primaryContainer)
+                tvVpnNoticeTitle.setTextColor(onPrimaryContainer)
+                tvVpnNotice.setTextColor(onPrimaryContainer)
+                tvVpnNoticeTitle.text = getString(R.string.vpn_notice_title)
+                tvVpnNotice.text = getString(R.string.vpn_notice_body)
+            }
+            else -> {
+                // 探测中：先给中性提示
+                cardVpnHint.setCardBackgroundColor(primaryContainer)
+                tvVpnNoticeTitle.setTextColor(onPrimaryContainer)
+                tvVpnNotice.setTextColor(onPrimaryContainer)
+                tvVpnNoticeTitle.text = getString(R.string.vpn_notice_checking_title)
+                tvVpnNotice.text = getString(R.string.vpn_notice_checking_body)
+            }
         }
     }
 
