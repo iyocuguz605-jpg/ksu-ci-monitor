@@ -22,6 +22,10 @@
     <string name="history_loading">正在获取版本列表…</string>
     <string name="history_empty">没有可下载的版本</string>
     <string name="history_failed">获取失败：%1$s</string>
+    <string name="vpn_notice_title">需要开启 VPN 才能检测</string>
+    <string name="vpn_notice_body">未开 VPN 时连不上 GitHub，版本检测和下载都会失败。请先打开 VPN，再点「立即检查」。</string>
+    <string name="vpn_notice_on_title">VPN 已开启</string>
+    <string name="vpn_notice_on_body">可以正常检测和下载。</string>
 
     <string name="about_title">关于</string>
     <string name="about_subtitle">系统信息 · 更新与开源仓库</string>

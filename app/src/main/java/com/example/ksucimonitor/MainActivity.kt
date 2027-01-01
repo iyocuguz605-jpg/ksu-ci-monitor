@@ -51,6 +51,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var spBranch: Spinner
     private lateinit var spArtifact: Spinner
+    private lateinit var cardVpnHint: com.google.android.material.card.MaterialCardView
+    private lateinit var tvVpnNotice: TextView
+    private lateinit var tvVpnNoticeTitle: TextView
 
     private val prefs by lazy { getSharedPreferences("ksu_ci", MODE_PRIVATE) }
     private var lastCommitUrl: String? = null
@@ -90,6 +93,9 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         spBranch = findViewById(R.id.sp_branch)
         spArtifact = findViewById(R.id.sp_artifact)
+        cardVpnHint = findViewById(R.id.card_vpn_hint)
+        tvVpnNotice = findViewById(R.id.tv_vpn_notice)
+        tvVpnNoticeTitle = findViewById(R.id.tv_vpn_notice_title)
         val btnOpen = findViewById<Button>(R.id.btn_open)
         val btnAbout = findViewById<Button>(R.id.btn_about)
         val btnHistory = findViewById<Button>(R.id.btn_history)
@@ -114,9 +120,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        updateVpnNotice()
+    }
+
+    /** VPN 是否已开启（有任意一条带 TRANSPORT_VPN 的网络）。 */
+    private fun isVpnActive(): Boolean {
+        return try {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+            val nets = cm.allNetworks
+            for (n in nets) {
+                val caps = cm.getNetworkCapabilities(n) ?: continue
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return true
+            }
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 刷新主页顶部的 VPN 提示（开/关不同文案与配色）。 */
+    private fun updateVpnNotice() {
+        val on = isVpnActive()
+        val ctx = this
+        val primaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorPrimaryContainer)
+        val tertiaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorTertiaryContainer)
+        val onPrimaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorOnPrimaryContainer)
+        val onTertiaryContainer = resolveThemeColor(com.google.android.material.R.attr.colorOnTertiaryContainer)
+        if (on) {
+            cardVpnHint.setCardBackgroundColor(tertiaryContainer)
+            tvVpnNoticeTitle.setTextColor(onTertiaryContainer)
+            tvVpnNotice.setTextColor(onTertiaryContainer)
+            tvVpnNoticeTitle.text = ctx.getString(R.string.vpn_notice_on_title)
+            tvVpnNotice.text = ctx.getString(R.string.vpn_notice_on_body)
+        } else {
+            cardVpnHint.setCardBackgroundColor(primaryContainer)
+            tvVpnNoticeTitle.setTextColor(onPrimaryContainer)
+            tvVpnNotice.setTextColor(onPrimaryContainer)
+            tvVpnNoticeTitle.text = ctx.getString(R.string.vpn_notice_title)
+            tvVpnNotice.text = ctx.getString(R.string.vpn_notice_body)
+        }
+    }
+
+    private fun resolveThemeColor(attrRes: Int): Int {
+        val tv = android.util.TypedValue()
+        theme.resolveAttribute(attrRes, tv, true)
+        return if (tv.resourceId != 0) {
+            ContextCompat.getColor(this, tv.resourceId)
+        } else tv.data
+    }
+
     private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(
+        if (Build.VERSION.SDK_INT >= 33) {            if (ContextCompat.checkSelfPermission(
                     this,
                     Manifest.permission.POST_NOTIFICATIONS
                 ) != PackageManager.PERMISSION_GRANTED
