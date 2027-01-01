@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -63,27 +64,18 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        // 沉浸全屏 + 挖孔安全区
+        // 沉浸全屏 + 挖孔安全区（内容延伸到系统栏后方，insets 控制内边距）
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         val ic = WindowInsetsControllerCompat(window, window.decorView)
         ic.isAppearanceLightStatusBars = true
         ic.isAppearanceLightNavigationBars = true
-        val scroll = findViewById<View>(R.id.main_scroll)
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            v.updatePadding(
-                top = bars.top,
-                bottom = bars.bottom,
-                left = bars.left,
-                right = bars.right
-            )
-            insets
-        }
-        ViewCompat.requestApplyInsets(scroll)
+        applyInsets()
+        playEnterAnimation()
 
         tvVersion = findViewById(R.id.tv_version)
         tvVersionCode = findViewById(R.id.tv_version_code)
@@ -133,6 +125,53 @@ class MainActivity : AppCompatActivity() {
                     100
                 )
             }
+        }
+    }
+
+    /** 挖孔安全区 + 系统栏 insets（保留 XML 里的基础内边距）。 */
+    private fun applyInsets() {
+        val root = findViewById<View>(R.id.main_root)
+        val content = findViewById<View>(R.id.main_content)
+        val density = resources.displayMetrics.density
+        val basePadTopPx = (8 * density).toInt()
+        val basePadBottomPx = (28 * density).toInt()
+        val basePadSidePx = (20 * density).toInt()
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            content.updatePadding(
+                top = basePadTopPx + bars.top,
+                bottom = basePadBottomPx + bars.bottom,
+                left = basePadSidePx + bars.left,
+                right = basePadSidePx + bars.right
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    /** 120Hz 友好的进场动效：时间基准曲线，帧率无关。 */
+    private fun playEnterAnimation() {
+        val interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+        val views = listOf(
+            findViewById<View>(R.id.card_info),
+            findViewById<View>(R.id.card_selectors),
+            findViewById<View>(R.id.btn_check),
+            findViewById<View>(R.id.btn_download),
+            findViewById<View>(R.id.btn_open),
+            findViewById<View>(R.id.btn_about)
+        )
+        views.forEachIndexed { index, view ->
+            view.alpha = 0f
+            view.translationY = 36f * resources.displayMetrics.density
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(index * 55L)
+                .setDuration(320L)
+                .setInterpolator(interpolator)
+                .start()
         }
     }
 
