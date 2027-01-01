@@ -92,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         spArtifact = findViewById(R.id.sp_artifact)
         val btnOpen = findViewById<Button>(R.id.btn_open)
         val btnAbout = findViewById<Button>(R.id.btn_about)
+        val btnHistory = findViewById<Button>(R.id.btn_history)
 
         requestNotificationPermission()
         setupSelectors()
@@ -102,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         btnCheck.setOnClickListener { doCheck(fromUser = true) }
         btnDownload.setOnClickListener { onDownloadClick() }
         tvChanges.setOnClickListener { showChangesDialog() }
+        btnHistory.setOnClickListener { showHistoryDialog() }
         btnAbout.setOnClickListener {
             startActivity(Intent(this, AboutActivity::class.java))
         }
@@ -412,6 +414,74 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Toast.makeText(this, "请在 Download/KernelSU 目录手动安装", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun showHistoryDialog() {
+        tvStatus.text = getString(R.string.history_loading)
+        Thread {
+            try {
+                val list = ApkDownloader.ksuReleases()
+                runOnUiThread {
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    if (list.isEmpty()) {
+                        Toast.makeText(this, R.string.history_empty, Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    val labels = list.map { "${it.tag}  ·  ${it.date}" }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.history_title)
+                        .setItems(labels) { _, which -> downloadRelease(list[which]) }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    Toast.makeText(
+                        this,
+                        getString(R.string.history_failed, e.message),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadRelease(rel: ApkDownloader.KsuRelease) {
+        btnDownload.isEnabled = false
+        progress.visibility = View.VISIBLE
+        progress.progress = 0
+        Thread {
+            try {
+                val apk = ApkDownloader.downloadReleaseApk(
+                    url = rel.apkUrl,
+                    onProgress = { msg -> runOnUiThread { tvStatus.text = msg } },
+                    onPercent = { pct ->
+                        runOnUiThread {
+                            progress.progress = pct
+                            tvStatus.text = "下载 ${rel.tag} $pct%"
+                        }
+                    }
+                )
+                val uri = saveToDownloads(apk.bytes, apk.fileName, true)
+                runOnUiThread {
+                    progress.progress = 100
+                    progress.visibility = View.GONE
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    btnDownload.isEnabled = true
+                    Toast.makeText(this, "已保存 ${apk.fileName}", Toast.LENGTH_LONG).show()
+                    promptInstall(uri)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("KsuCIMonitor", "release download failed", e)
+                runOnUiThread {
+                    progress.visibility = View.GONE
+                    tvStatus.text = "监测中（每 30 分钟）"
+                    btnDownload.isEnabled = true
+                    Toast.makeText(this, "下载失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun display(r: KsuChecker.Result) {

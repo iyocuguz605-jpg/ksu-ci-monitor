@@ -38,6 +38,64 @@ object ApkDownloader {
     fun artifactById(id: String): Artifact =
         ARTIFACTS.firstOrNull { it.id == id } ?: ARTIFACTS[0]
 
+    /** KernelSU 正式发行版（可从 GitHub Releases 下载任意版本） */
+    data class KsuRelease(
+        val tag: String,
+        val name: String,
+        val date: String,
+        val apkUrl: String,
+        val apkName: String
+    )
+
+    /** 列出 KernelSU 所有正式发行版（带 APK 的）。匿名 API。 */
+    fun ksuReleases(): List<KsuRelease> {
+        val arr = org.json.JSONArray(get("$BASE/releases?per_page=100"))
+        val out = ArrayList<KsuRelease>(arr.length())
+        for (i in 0 until arr.length()) {
+            val rel = arr.getJSONObject(i)
+            val tag = rel.optString("tag_name")
+            val assets = rel.optJSONArray("assets") ?: continue
+            var apkUrl = ""
+            var apkName = ""
+            for (j in 0 until assets.length()) {
+                val a = assets.getJSONObject(j)
+                val n = a.optString("name")
+                if (n.endsWith(".apk")) {
+                    apkUrl = a.optString("browser_download_url")
+                    apkName = n
+                    break
+                }
+            }
+            if (apkUrl.isNotEmpty()) {
+                out.add(
+                    KsuRelease(
+                        tag = tag,
+                        name = rel.optString("name"),
+                        date = rel.optString("published_at").take(10),
+                        apkUrl = apkUrl,
+                        apkName = apkName
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /** 下载指定 release 的 APK（直链，无需 token；无官方 digest 可校验）。 */
+    fun downloadReleaseApk(
+        url: String,
+        onProgress: (String) -> Unit,
+        onPercent: (Int) -> Unit = {}
+    ): Apk {
+        onProgress("下载中…")
+        val bytes = downloadZip(url, onPercent)
+        val sha = sha256Hex(bytes)
+        onProgress("解压中…")
+        val name = url.substringAfterLast('/')
+        return Apk(bytes, name, sha, null)
+    }
+
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
