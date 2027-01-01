@@ -5,12 +5,15 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import android.view.animation.PathInterpolator
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -72,6 +75,8 @@ class AboutActivity : AppCompatActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.REPO_URL)))
         }
 
+        setupTokenCard()
+
         btnCheckUpdate.setOnClickListener { checkUpdate(versionName) }
 
         // 进场动效：卡片依次上浮淡入（时间基准，120Hz 上同样顺滑）
@@ -80,9 +85,53 @@ class AboutActivity : AppCompatActivity() {
         loadChangelog()
     }
 
+    private fun setupTokenCard() {
+        val tv = findViewById<TextView>(R.id.tv_token_state)
+        val card = findViewById<View>(R.id.card_token)
+        fun refresh() {
+            val t = GhClient.token
+            tv.text = getString(
+                if (t.isNullOrBlank()) R.string.about_token_unset else R.string.about_token_set
+            )
+        }
+        refresh()
+        card.setOnClickListener {
+            val input = EditText(this).apply {
+                hint = "ghp_…"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText(GhClient.token ?: "")
+            }
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            input.setPadding(pad, pad / 2, pad, pad / 2)
+            AlertDialog.Builder(this)
+                .setTitle(R.string.about_token_title)
+                .setMessage(R.string.about_token_hint)
+                .setView(input)
+                .setPositiveButton("保存") { _, _ ->
+                    val t = input.text.toString().trim()
+                    val prefs = getSharedPreferences("ksu_ci", MODE_PRIVATE)
+                    prefs.edit().putString("gh_token", t).apply()
+                    GhClient.token = t.ifBlank { null }
+                    refresh()
+                    Toast.makeText(
+                        this,
+                        if (t.isBlank()) "已清除 Token（恢复 60 次/小时）" else "已保存，限额提升到 5000 次/小时",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                .setNeutralButton("清除") { _, _ ->
+                    val prefs = getSharedPreferences("ksu_ci", MODE_PRIVATE)
+                    prefs.edit().remove("gh_token").apply()
+                    GhClient.token = null
+                    refresh()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+    }
+
     /** 挖孔安全区 + 系统栏 insets。 */
-    private fun applyInsets() {
-        val root = findViewById<View>(R.id.about_root)
+    private fun applyInsets() {        val root = findViewById<View>(R.id.about_root)
         val content = findViewById<View>(R.id.about_content)
         val density = resources.displayMetrics.density
         val basePadTopPx = (8 * density).toInt()

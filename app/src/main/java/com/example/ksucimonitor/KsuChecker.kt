@@ -86,20 +86,5 @@ object KsuChecker {
         return list
     }
 
-    private fun get(url: String): String {
-        Log.i("KsuCIMonitor", "GET $url")
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "KsuCIMonitor")
-            .build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw RuntimeException("HTTP ${resp.code} for $url")
-            }
-            val body = resp.body?.string() ?: throw RuntimeException("empty body")
-            Log.i("KsuCIMonitor", "OK $url (${body.length} chars)")
-            return body
-        }
-    }
+    private fun get(url: String): String = GhClient.get(url)
 }

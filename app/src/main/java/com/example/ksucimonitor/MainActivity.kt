@@ -51,8 +51,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var spBranch: Spinner
     private lateinit var spArtifact: Spinner
+    private lateinit var swVpn: com.google.android.material.materialswitch.MaterialSwitch
+    private lateinit var tvVpnHint: TextView
 
     private val prefs by lazy { getSharedPreferences("ksu_ci", MODE_PRIVATE) }
+    private var netMode: ApkDownloader.NetMode = ApkDownloader.NetMode.NORMAL
     private var lastCommitUrl: String? = null
     private var currentResult: KsuChecker.Result? = null
     private var currentCommits: List<KsuChecker.Commit> = emptyList()
@@ -90,6 +93,8 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         spBranch = findViewById(R.id.sp_branch)
         spArtifact = findViewById(R.id.sp_artifact)
+        swVpn = findViewById(R.id.sw_vpn)
+        tvVpnHint = findViewById(R.id.tv_vpn_hint)
         val btnOpen = findViewById<Button>(R.id.btn_open)
         val btnAbout = findViewById<Button>(R.id.btn_about)
         val btnHistory = findViewById<Button>(R.id.btn_history)
@@ -198,6 +203,24 @@ class MainActivity : AppCompatActivity() {
         if (currentBranch !in ApkDownloader.BRANCHES) currentBranch = "main"
         currentArtifact = prefs.getString("artifact", "manager") ?: "manager"
 
+        // 网络模式：VPN（用户自行开代理）/ 普通（不走代理）
+        netMode = if (prefs.getBoolean("vpn_mode", false)) {
+            ApkDownloader.NetMode.VPN
+        } else {
+            ApkDownloader.NetMode.NORMAL
+        }
+        swVpn.isChecked = netMode == ApkDownloader.NetMode.VPN
+        tvVpnHint.text = getString(
+            if (netMode == ApkDownloader.NetMode.VPN) R.string.vpn_hint_on else R.string.vpn_hint_off
+        )
+        swVpn.setOnCheckedChangeListener { _, checked ->
+            netMode = if (checked) ApkDownloader.NetMode.VPN else ApkDownloader.NetMode.NORMAL
+            prefs.edit().putBoolean("vpn_mode", checked).apply()
+            tvVpnHint.text = getString(
+                if (checked) R.string.vpn_hint_on else R.string.vpn_hint_off
+            )
+        }
+
         spBranch.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
@@ -268,6 +291,7 @@ class MainActivity : AppCompatActivity() {
                     currentCommits = changes
                     currentChangesLabel = changesLabel
                     display(result)
+                    cacheResult(branch, result)
                     prefs.edit()
                         .putString("last_sha_$branch", result.sha)
                         .putLong("last_check", System.currentTimeMillis())
@@ -285,15 +309,70 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "check failed", e)
+                val msg = friendlyError(e)
                 runOnUiThread {
-                    tvStatus.text = "检查失败：${e.message}"
                     btnCheck.isEnabled = true
+                    // 失败时回退到上次成功的缓存，避免界面全是「—」
+                    val cached = readCachedResult(branch)
+                    if (cached != null) {
+                        currentResult = cached
+                        currentCommits = cached.commits
+                        display(cached)
+                    }
+                    tvStatus.text = msg
                     if (fromUser) {
-                        Toast.makeText(this, "检查失败：${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
                 }
             }
         }.start()
+    }
+
+    /** 把 GitHub 错误翻译成用户能看懂的话（限流 / 网络 / 其他）。 */
+    private fun friendlyError(e: Exception): String {
+        return when {
+            e is GhClient.RateLimitedException -> {
+                val hint = GhClient.resetHint(e.resetEpochSeconds)
+                "GitHub API 限流（匿名每小时 60 次），$hint 后恢复。可在「系统与关于」里配置 Token 提高限额（5000 次/小时）"
+            }
+            e.message?.contains("HTTP 403") == true -> "GitHub API 限流，请稍后重试"
+            e.message?.contains("HTTP 429") == true -> "请求过于频繁，请稍后重试"
+            else -> "检查失败：${e.message}"
+        }
+    }
+
+    // ---- 结果缓存（限流/断网时仍能看到上次版本） ----
+
+    private fun cacheResult(branch: String, r: KsuChecker.Result) {
+        val o = org.json.JSONObject()
+        o.put("version", r.version)
+        o.put("versionCode", r.versionCode ?: -1)
+        o.put("sha", r.sha)
+        o.put("shortSha", r.shortSha)
+        o.put("message", r.message)
+        o.put("date", r.date)
+        o.put("commitUrl", r.commitUrl)
+        prefs.edit().putString("cache_$branch", o.toString()).apply()
+    }
+
+    private fun readCachedResult(branch: String): KsuChecker.Result? {
+        val s = prefs.getString("cache_$branch", null) ?: return null
+        return try {
+            val o = org.json.JSONObject(s)
+            val vc = o.optInt("versionCode", -1).let { if (it < 0) null else it }
+            KsuChecker.Result(
+                version = o.optString("version"),
+                versionCode = vc,
+                sha = o.optString("sha"),
+                shortSha = o.optString("shortSha"),
+                message = o.optString("message"),
+                date = o.optString("date"),
+                commitUrl = o.optString("commitUrl"),
+                commits = emptyList()
+            )
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun onDownloadClick() {
@@ -338,10 +417,32 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** 启动下载保活前台服务（避免 App 切后台时被系统冻结而中断下载）。 */
+    private fun startKeepAlive() {
+        try {
+            val intent = Intent(this, DownloadKeepAliveService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("KsuCIMonitor", "startKeepAlive failed: ${e.message}")
+        }
+    }
+
+    private fun stopKeepAlive() {
+        try {
+            stopService(Intent(this, DownloadKeepAliveService::class.java))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun doDownload() {
         btnDownload.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
+        startKeepAlive()
         val branch = currentBranch
         val artifactId = currentArtifact
         val artifact = ApkDownloader.artifactById(artifactId)
@@ -361,8 +462,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 val uri = saveToDownloads(apk.bytes, apk.fileName, artifact.isApk)
+                stopKeepAlive()
                 runOnUiThread {
                     progress.progress = 100
+                    progress.visibility = View.GONE
                     tvStatus.text = "监测中（每 30 分钟）"
                     btnDownload.isEnabled = true
                     val verify = when (apk.verified) {
@@ -378,6 +481,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "download failed", e)
+                stopKeepAlive()
                 runOnUiThread {
                     progress.visibility = View.GONE
                     tvStatus.text = "监测中（每 30 分钟）"
@@ -435,13 +539,11 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 }
             } catch (e: Exception) {
+                android.util.Log.e("KsuCIMonitor", "history failed", e)
+                val msg = friendlyError(e)
                 runOnUiThread {
                     tvStatus.text = "监测中（每 30 分钟）"
-                    Toast.makeText(
-                        this,
-                        getString(R.string.history_failed, e.message),
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -451,10 +553,12 @@ class MainActivity : AppCompatActivity() {
         btnDownload.isEnabled = false
         progress.visibility = View.VISIBLE
         progress.progress = 0
+        startKeepAlive()
         Thread {
             try {
                 val apk = ApkDownloader.downloadReleaseApk(
-                    url = rel.apkUrl,
+                    rel = rel,
+                    mode = netMode,
                     onProgress = { msg -> runOnUiThread { tvStatus.text = msg } },
                     onPercent = { pct ->
                         runOnUiThread {
@@ -464,6 +568,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 val uri = saveToDownloads(apk.bytes, apk.fileName, true)
+                stopKeepAlive()
                 runOnUiThread {
                     progress.progress = 100
                     progress.visibility = View.GONE
@@ -474,6 +579,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "release download failed", e)
+                stopKeepAlive()
                 runOnUiThread {
                     progress.visibility = View.GONE
                     tvStatus.text = "监测中（每 30 分钟）"
