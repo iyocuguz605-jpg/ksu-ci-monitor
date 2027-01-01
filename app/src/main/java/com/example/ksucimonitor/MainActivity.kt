@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,11 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updatePadding
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -57,6 +63,28 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        // 沉浸全屏 + 挖孔安全区
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        val ic = WindowInsetsControllerCompat(window, window.decorView)
+        ic.isAppearanceLightStatusBars = true
+        ic.isAppearanceLightNavigationBars = true
+        val scroll = findViewById<View>(R.id.main_scroll)
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.updatePadding(
+                top = bars.top,
+                bottom = bars.bottom,
+                left = bars.left,
+                right = bars.right
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(scroll)
+
         tvVersion = findViewById(R.id.tv_version)
         tvVersionCode = findViewById(R.id.tv_version_code)
         tvSha = findViewById(R.id.tv_sha)
@@ -71,6 +99,7 @@ class MainActivity : AppCompatActivity() {
         spBranch = findViewById(R.id.sp_branch)
         spArtifact = findViewById(R.id.sp_artifact)
         val btnOpen = findViewById<Button>(R.id.btn_open)
+        val btnAbout = findViewById<Button>(R.id.btn_about)
 
         requestNotificationPermission()
         setupSelectors()
@@ -81,6 +110,9 @@ class MainActivity : AppCompatActivity() {
         btnCheck.setOnClickListener { doCheck(fromUser = true) }
         btnDownload.setOnClickListener { onDownloadClick() }
         tvChanges.setOnClickListener { showChangesDialog() }
+        btnAbout.setOnClickListener {
+            startActivity(Intent(this, AboutActivity::class.java))
+        }
         btnOpen.setOnClickListener {
             lastCommitUrl?.let { url ->
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

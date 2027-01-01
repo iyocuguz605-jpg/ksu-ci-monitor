@@ -16,4 +16,22 @@
     <string name="btn_check">立即检查</string>
     <string name="btn_download">下载 APK</string>
     <string name="btn_open">打开 GitHub</string>
+    <string name="btn_about">系统与关于</string>
+
+    <string name="about_title">关于</string>
+    <string name="about_subtitle">系统信息 · 更新与开源仓库</string>
+    <string name="about_version_unknown">v—</string>
+    <string name="about_update_title">检查更新</string>
+    <string name="about_update_idle">查看本应用是否有新版本</string>
+    <string name="about_update_checking">正在检查更新…</string>
+    <string name="about_check_update">检查更新</string>
+    <string name="about_update_available">发现新版本：%1$s</string>
+    <string name="about_update_latest">已是最新版本（%1$s）</string>
+    <string name="about_update_failed">检查失败：%1$s</string>
+    <string name="about_repo_title">开源仓库</string>
+    <string name="about_repo_url">github.com/iyocuguz605-jpg/ksu-ci-monitor</string>
+    <string name="about_changelog_title">更新日志</string>
+    <string name="about_changelog_loading">加载中…</string>
+    <string name="about_changelog_empty">暂无更新日志</string>
+    <string name="about_changelog_failed">加载失败：%1$s</string>
 </resources>
