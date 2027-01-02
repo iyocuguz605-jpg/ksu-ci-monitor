@@ -44,7 +44,8 @@ object ApkDownloader {
         val name: String,
         val date: String,
         val apkUrl: String,
-        val apkName: String
+        val apkName: String,
+        val assetId: Long = 0
     )
 
     /** 列出 KernelSU 所有正式发行版（带 APK 的）。匿名 API。 */
@@ -57,12 +58,14 @@ object ApkDownloader {
             val assets = rel.optJSONArray("assets") ?: continue
             var apkUrl = ""
             var apkName = ""
+            var assetId = 0L
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
                 val n = a.optString("name")
                 if (n.endsWith(".apk")) {
                     apkUrl = a.optString("browser_download_url")
                     apkName = n
+                    assetId = a.optLong("id")
                     break
                 }
             }
@@ -73,7 +76,8 @@ object ApkDownloader {
                         name = rel.optString("name"),
                         date = rel.optString("published_at").take(10),
                         apkUrl = apkUrl,
-                        apkName = apkName
+                        apkName = apkName,
+                        assetId = assetId
                     )
                 )
             }
@@ -81,18 +85,36 @@ object ApkDownloader {
         return out
     }
 
-    /** 下载指定 release 的 APK（直链，无需 token；无官方 digest 可校验）。 */
+    /**
+     * 下载指定 release 的 APK。
+     * 优先走 API asset 接口（api.github.com → 302 到 release-assets.githubusercontent.com），
+     * 因为 github.com 直链在不开 VPN 时经常连不上；失败再回退 browser_download_url。
+     */
     fun downloadReleaseApk(
-        url: String,
+        rel: KsuRelease,
         onProgress: (String) -> Unit,
         onPercent: (Int) -> Unit = {}
     ): Apk {
         onProgress("下载中…")
-        val bytes = downloadZip(url, onPercent)
-        val sha = sha256Hex(bytes)
-        onProgress("解压中…")
-        val name = url.substringAfterLast('/')
-        return Apk(bytes, name, sha, null)
+        val urls = ArrayList<Pair<String, String?>>()
+        if (rel.assetId != 0L) {
+            urls.add("$BASE/releases/assets/${rel.assetId}" to "application/octet-stream")
+        }
+        urls.add(rel.apkUrl to null)
+
+        var lastError: Exception? = null
+        for ((url, accept) in urls) {
+            try {
+                val bytes = downloadZip(url, onPercent, accept)
+                val sha = sha256Hex(bytes)
+                onProgress("解压中…")
+                return Apk(bytes, rel.apkName, sha, null)
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "release download failed for $url : ${e.message}")
+            }
+        }
+        throw lastError ?: RuntimeException("下载失败")
     }
 
 
@@ -211,10 +233,15 @@ object ApkDownloader {
         return md.digest(data).joinToString("") { "%02x".format(it) }
     }
 
-    private fun downloadZip(url: String, onPercent: (Int) -> Unit): ByteArray {
+    private fun downloadZip(
+        url: String,
+        onPercent: (Int) -> Unit,
+        accept: String? = null
+    ): ByteArray {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "KsuCIMonitor")
+            .apply { if (accept != null) header("Accept", accept) }
             .build()
         client.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) {

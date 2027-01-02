@@ -489,11 +489,12 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "download failed", e)
+                val hint = "下载失败：${e.message}\n若提示连接失败，可开启 VPN，或改用「下载任意版本」"
                 runOnUiThread {
                     progress.visibility = View.GONE
                     tvStatus.text = "监测中（每 30 分钟）"
                     btnDownload.isEnabled = true
-                    Toast.makeText(this, "下载失败：${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -565,7 +566,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             try {
                 val apk = ApkDownloader.downloadReleaseApk(
-                    url = rel.apkUrl,
+                    rel = rel,
                     onProgress = { msg -> runOnUiThread { tvStatus.text = msg } },
                     onPercent = { pct ->
                         runOnUiThread {
