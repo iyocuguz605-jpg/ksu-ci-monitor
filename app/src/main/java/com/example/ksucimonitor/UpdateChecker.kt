@@ -73,16 +73,5 @@ object UpdateChecker {
         prerelease = o.optBoolean("prerelease")
     )
 
-    private fun get(url: String): String {
-        Log.i(TAG, "GET $url")
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "KsuCIMonitor")
-            .build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-            return resp.body?.string() ?: throw RuntimeException("empty body")
-        }
-    }
+    private fun get(url: String): String = GhClient.get(url)
 }

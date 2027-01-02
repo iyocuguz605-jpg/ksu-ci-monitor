@@ -48,8 +48,17 @@ object ApkDownloader {
         val assetId: Long = 0
     )
 
-    /** 列出 KernelSU 所有正式发行版（带 APK 的）。匿名 API。 */
+    /** 列出 KernelSU 所有正式发行版（带 APK 的）。匿名 API，限流时自动回退 Atom。 */
     fun ksuReleases(): List<KsuRelease> {
+        return try {
+            ksuReleasesApi()
+        } catch (e: GhClient.RateLimitedException) {
+            Log.w(TAG, "API rate limited, fallback to atom feed")
+            ksuReleasesAtom()
+        }
+    }
+
+    private fun ksuReleasesApi(): List<KsuRelease> {
         val arr = org.json.JSONArray(get("$BASE/releases?per_page=100"))
         val out = ArrayList<KsuRelease>(arr.length())
         for (i in 0 until arr.length()) {
@@ -85,6 +94,51 @@ object ApkDownloader {
         return out
     }
 
+    /** 非 API 回退：解析 releases.atom（不受 API 限流）。APK 链接下载时再解析。 */
+    private fun ksuReleasesAtom(): List<KsuRelease> {
+        val xml = rawGet(
+            "https://github.com/tiann/KernelSU/releases.atom",
+            "application/atom+xml"
+        )
+        val out = ArrayList<KsuRelease>()
+        val entryRe = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+        val titleRe = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+        val updatedRe = Regex("<updated>(.*?)</updated>")
+        for (m in entryRe.findAll(xml)) {
+            val e = m.groupValues[1]
+            val tag = titleRe.find(e)?.groupValues?.get(1)?.trim() ?: continue
+            val date = updatedRe.find(e)?.groupValues?.get(1)?.take(10) ?: ""
+            if (tag.isEmpty()) continue
+            out.add(KsuRelease(tag = tag, name = tag, date = date, apkUrl = "", apkName = ""))
+        }
+        return out
+    }
+
+    /** 从 expanded_assets 页面解析某个 tag 的 APK 下载链接（非 API，不受限流）。 */
+    private fun resolveApkFromHtml(tag: String): Pair<String, String>? {
+        val html = rawGet(
+            "https://github.com/tiann/KernelSU/releases/expanded_assets/$tag",
+            "text/html"
+        )
+        val re = Regex("href=\"(/tiann/KernelSU/releases/download/[^\"]+\\.apk)\"")
+        val path = re.find(html)?.groupValues?.get(1) ?: return null
+        return Pair("https://github.com$path", path.substringAfterLast('/'))
+    }
+
+    /** 直连 HTML/Atom（非 API，不受 API 限流）。 */
+    private fun rawGet(url: String, accept: String): String {
+        Log.i(TAG, "GET(raw) $url")
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("User-Agent", "KsuCIMonitor")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+            return resp.body?.string() ?: throw RuntimeException("empty body")
+        }
+    }
+
     /**
      * 下载指定 release 的 APK。
      * 优先走 API asset 接口（api.github.com → 302 到 release-assets.githubusercontent.com），
@@ -96,11 +150,21 @@ object ApkDownloader {
         onPercent: (Int) -> Unit = {}
     ): Apk {
         onProgress("下载中…")
-        val urls = ArrayList<Pair<String, String?>>()
-        if (rel.assetId != 0L) {
-            urls.add("$BASE/releases/assets/${rel.assetId}" to "application/octet-stream")
+        // Atom 回退拿到的条目没有 apkUrl，先解析出真实链接
+        var target = rel
+        if (target.apkUrl.isEmpty() || target.apkName.isEmpty()) {
+            val resolved = resolveApkFromHtml(target.tag)
+            if (resolved != null) {
+                target = target.copy(apkUrl = resolved.first, apkName = resolved.second)
+            }
         }
-        urls.add(rel.apkUrl to null)
+        val urls = ArrayList<Pair<String, String?>>()
+        if (target.assetId != 0L) {
+            urls.add("$BASE/releases/assets/${target.assetId}" to "application/octet-stream")
+        }
+        if (target.apkUrl.isNotEmpty()) {
+            urls.add(target.apkUrl to null)
+        }
 
         var lastError: Exception? = null
         for ((url, accept) in urls) {
@@ -108,7 +172,7 @@ object ApkDownloader {
                 val bytes = downloadZip(url, onPercent, accept)
                 val sha = sha256Hex(bytes)
                 onProgress("解压中…")
-                return Apk(bytes, rel.apkName, sha, null)
+                return Apk(bytes, target.apkName, sha, null)
             } catch (e: Exception) {
                 lastError = e
                 Log.w(TAG, "release download failed for $url : ${e.message}")
@@ -296,17 +360,5 @@ object ApkDownloader {
         throw RuntimeException(if (isApk) "产物中未找到 APK" else "产物中未找到 .ko 文件")
     }
 
-    private fun get(url: String): String {
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "KsuCIMonitor")
-            .build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw RuntimeException("HTTP ${resp.code} for $url")
-            }
-            return resp.body!!.string()
-        }
-    }
+    private fun get(url: String): String = GhClient.get(url)
 }

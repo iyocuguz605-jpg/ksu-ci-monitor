@@ -384,7 +384,11 @@ class MainActivity : AppCompatActivity() {
                         .putLong("last_check", System.currentTimeMillis())
                         .apply()
                     tvLastCheck.text = "上次检查：${formatTime(System.currentTimeMillis())}"
-                    tvStatus.text = "监测中（每 30 分钟）"
+                    tvStatus.text = if (result.viaAtom) {
+                        "监测中（每 30 分钟）· API 限流，已走备用通道"
+                    } else {
+                        "监测中（每 30 分钟）"
+                    }
                     btnCheck.isEnabled = true
                     if (fromUser) {
                         when {
@@ -396,15 +400,29 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.e("KsuCIMonitor", "check failed", e)
+                val msg = friendlyError(e)
                 runOnUiThread {
-                    tvStatus.text = "检查失败：${e.message}"
                     btnCheck.isEnabled = true
+                    tvStatus.text = msg
                     if (fromUser) {
-                        Toast.makeText(this, "检查失败：${e.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
                 }
             }
         }.start()
+    }
+
+    /** 把 GitHub 错误翻译成用户能看懂的话（限流 / 其他）。 */
+    private fun friendlyError(e: Exception): String {
+        return when {
+            e is GhClient.RateLimitedException -> {
+                val hint = GhClient.resetHint(e.resetEpochSeconds)
+                "GitHub API 匿名限流（每小时 60 次），$hint 后恢复；备用通道也连不上时请稍后再试"
+            }
+            e.message?.contains("HTTP 403") == true -> "GitHub API 限流，请稍后重试"
+            e.message?.contains("HTTP 429") == true -> "请求过于频繁，请稍后重试"
+            else -> "检查失败：${e.message}"
+        }
     }
 
     private fun onDownloadClick() {
@@ -547,13 +565,11 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 }
             } catch (e: Exception) {
+                android.util.Log.e("KsuCIMonitor", "history failed", e)
+                val msg = friendlyError(e)
                 runOnUiThread {
                     tvStatus.text = "监测中（每 30 分钟）"
-                    Toast.makeText(
-                        this,
-                        getString(R.string.history_failed, e.message),
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
